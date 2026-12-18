@@ -334,7 +334,7 @@ def inspection_report(inspection_id: int):
             path = UPLOAD_DIR / photo
             if path.exists():
                 try:
-                    story.append(Image(str(path), width=3.1*inch, height=2.2*inch, kind="比例"))
+                    story.append(Image(str(path), width=3.1*inch, height=2.2*inch, kind="bound"))
                 except Exception:
                     story.append(Paragraph(f"Photo attached: {esc(photo)}", styles["BodyText"]))
     story += [Spacer(1, 14), Paragraph("Record limitation", styles["Heading3"]), Paragraph("This document reports information entered by the technician. A recorded Pass is not a safety certification, and this report does not replace manufacturer specifications, applicable standards, or professional judgment. Blank or Not tested fields are not evidence that a component is satisfactory.", styles["BodyText"])]
