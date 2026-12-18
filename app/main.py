@@ -221,6 +221,7 @@ def new_inspection_form(vessel_id: int):
 @app.post("/vessels/{vessel_id}/inspections")
 async def create_inspection(
     vessel_id: int,
+    request: Request,
     inspected_at: str = Form(...),
     technician: str = Form(...),
     system_voltage: str = Form(""),
@@ -237,7 +238,6 @@ async def create_inspection(
     notes: str = Form(""),
     signoff: str = Form(""),
     photos: list[UploadFile] = File(default=[]),
-    request: Request = None,
 ):
     get_vessel(vessel_id)
     try:
@@ -245,8 +245,9 @@ async def create_inspection(
     except ValueError:
         raise HTTPException(400, "Inspection date must be YYYY-MM-DD")
     checks = {}
+    submitted_form = await request.form()
     for key, _ in CHECKS:
-        status = request and (await request.form()).get(f"check_{key}", "not_tested")
+        status = submitted_form.get(f"check_{key}", "not_tested")
         checks[key] = status if status in STATUSES else "not_tested"
     saved_photos = []
     for upload in photos:
