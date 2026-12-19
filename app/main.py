@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import os
 import re
 import sqlite3
@@ -77,6 +78,7 @@ def init_db() -> None:
             charger_info TEXT DEFAULT '',
             test_conditions TEXT DEFAULT '',
             checks_json TEXT NOT NULL,
+            not_tested_reasons_json TEXT NOT NULL DEFAULT '{}',
             deficiencies TEXT DEFAULT '',
             corrective_action TEXT DEFAULT '',
             notes TEXT DEFAULT '',
@@ -85,6 +87,9 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         );
         """)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(inspections)")}
+        if "not_tested_reasons_json" not in columns:
+            conn.execute("ALTER TABLE inspections ADD COLUMN not_tested_reasons_json TEXT NOT NULL DEFAULT '{}'")
 
 
 init_db()
@@ -191,7 +196,7 @@ def vessel_detail(vessel_id: int):
 def new_inspection_form(vessel_id: int):
     vessel = get_vessel(vessel_id)
     checks = "".join(
-        f'<div class="check"><span>{esc(label)}</span><select name="check_{key}"><option value="not_tested">Not tested</option><option value="pass">Pass</option><option value="fail">Deficiency</option><option value="not_applicable">Not applicable</option></select></div>'
+        f'<div class="check"><span>{esc(label)}</span><div><select name="check_{key}"><option value="not_tested">Not tested</option><option value="pass">Pass</option><option value="fail">Deficiency</option><option value="not_applicable">Not applicable</option></select><input name="reason_{key}" placeholder="If not tested, explain why"></div></div>'
         for key, label in CHECKS
     )
     body = f"""<p><a href="/vessels/{vessel_id}">← {esc(vessel["name"])}</a></p><h1>New battery & charging inspection</h1>
@@ -201,9 +206,9 @@ def new_inspection_form(vessel_id: int):
     <div><label>System nominal voltage</label><select name="system_voltage"><option value="">Not recorded</option><option>12 V</option><option>24 V</option><option>36 V</option><option>48 V</option><option>Other / unknown</option></select></div>
     <div><label>Battery chemistry</label><select name="battery_chemistry"><option value="">Not recorded</option><option>Flooded lead-acid</option><option>AGM</option><option>Gel</option><option>LiFePO4</option><option>Other / unknown</option></select></div>
     <div><label>Battery bank / equipment ID</label><input name="battery_bank" placeholder="e.g. House bank, port bank"></div>
-    <div><label>Battery resting voltage (V)</label><input name="resting_voltage" inputmode="decimal" placeholder="Measured value"></div>
-    <div><label>Charging voltage (V)</label><input name="charging_voltage" inputmode="decimal" placeholder="Measured value"></div>
-    <div><label>Charging current (A)</label><input name="charging_current" inputmode="decimal" placeholder="Measured value"></div>
+    <div><label>Battery resting voltage (V)</label><input name="resting_voltage" type="number" step="any" inputmode="decimal" placeholder="Measured value"></div>
+    <div><label>Charging voltage (V)</label><input name="charging_voltage" type="number" step="any" inputmode="decimal" placeholder="Measured value"></div>
+    <div><label>Charging current (A)</label><input name="charging_current" type="number" step="any" inputmode="decimal" placeholder="Measured value"></div>
     <div><label>Ambient temperature</label><input name="ambient_temp" placeholder="e.g. 18 °C"></div>
     <div><label>Charger / alternator information</label><input name="charger_info" placeholder="Make, model, settings if known"></div></div>
     <h2>Test conditions</h2><label>Conditions and method</label><textarea name="test_conditions" placeholder="Shore power connected? Engine running? Loads on/off? Time since charge? Meter used?"></textarea>
@@ -244,21 +249,50 @@ async def create_inspection(
         date.fromisoformat(inspected_at)
     except ValueError:
         raise HTTPException(400, "Inspection date must be YYYY-MM-DD")
+    technician = technician.strip()
+    if not technician:
+        raise HTTPException(400, "Technician name is required")
+    for field_name, raw_value in {"resting_voltage": resting_voltage, "charging_voltage": charging_voltage, "charging_current": charging_current}.items():
+        if raw_value.strip():
+            try:
+                parsed = float(raw_value)
+                if not math.isfinite(parsed):
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(400, f"{field_name.replace('_', ' ').title()} must be a valid number")
     checks = {}
+    not_tested_reasons = {}
     submitted_form = await request.form()
-    for key, _ in CHECKS:
+    for key, label in CHECKS:
         status = submitted_form.get(f"check_{key}", "not_tested")
-        checks[key] = status if status in STATUSES else "not_tested"
+        status = status if status in STATUSES else "not_tested"
+        checks[key] = status
+        reason = str(submitted_form.get(f"reason_{key}", "")).strip()
+        if status == "not_tested" and not reason:
+            raise HTTPException(400, f"Provide a reason for Not tested: {label}")
+        if status == "not_tested":
+            not_tested_reasons[key] = reason
     saved_photos = []
+    total_photo_bytes = 0
     for upload in photos:
         if not upload.filename:
             continue
         suffix = Path(upload.filename).suffix.lower()
         if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
-            continue
+            raise HTTPException(400, f"Unsupported photo file type: {upload.filename}")
         data = await upload.read()
+        if not data:
+            raise HTTPException(400, f"Photo is empty: {upload.filename}")
         if len(data) > 8 * 1024 * 1024:
-            continue
+            raise HTTPException(400, f"Photo exceeds the 8 MB per-file limit: {upload.filename}")
+        total_photo_bytes += len(data)
+        if total_photo_bytes > 24 * 1024 * 1024:
+            raise HTTPException(400, "Combined photo uploads may not exceed 24 MB")
+        valid_content = ((suffix in {".jpg", ".jpeg"} and data.startswith(bytes.fromhex("FFD8FF")))
+            or (suffix == ".png" and data.startswith(bytes.fromhex("89504E470D0A1A0A")))
+            or (suffix == ".webp" and len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"))
+        if not valid_content:
+            raise HTTPException(400, f"File content does not match an accepted image type: {upload.filename}")
         filename = f"{uuid.uuid4().hex}{suffix}"
         (UPLOAD_DIR / filename).write_bytes(data)
         saved_photos.append(filename)
@@ -266,11 +300,11 @@ async def create_inspection(
         cur = conn.execute("""INSERT INTO inspections(
             vessel_id,inspected_at,technician,system_voltage,battery_chemistry,battery_bank,
             resting_voltage,charging_voltage,charging_current,ambient_temp,charger_info,
-            test_conditions,checks_json,deficiencies,corrective_action,notes,signoff,photos_json,created_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+            test_conditions,checks_json,not_tested_reasons_json,deficiencies,corrective_action,notes,signoff,photos_json,created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
             vessel_id, inspected_at, technician.strip(), system_voltage, battery_chemistry, battery_bank,
             resting_voltage, charging_voltage, charging_current, ambient_temp, charger_info,
-            test_conditions, json.dumps(checks), deficiencies, corrective_action, notes, signoff,
+            test_conditions, json.dumps(checks), json.dumps(not_tested_reasons), deficiencies, corrective_action, notes, signoff,
             json.dumps(saved_photos), datetime.now().isoformat(timespec="seconds")
         ))
         inspection_id = cur.lastrowid
@@ -290,8 +324,9 @@ def load_inspection(inspection_id: int):
 def inspection_detail(inspection_id: int):
     i = load_inspection(inspection_id)
     checks = json.loads(i["checks_json"])
+    reasons = json.loads(i["not_tested_reasons_json"] or "{}")
     check_rows = "".join(
-        f'<tr><td>{esc(label)}</td><td class="status {"pass" if checks.get(key)=="pass" else "fail" if checks.get(key)=="fail" else "nt"}">{esc(STATUSES.get(checks.get(key), "Not tested"))}</td></tr>'
+        f'<tr><td>{esc(label)}</td><td class="status {"pass" if checks.get(key)=="pass" else "fail" if checks.get(key)=="fail" else "nt"}">{esc(STATUSES.get(checks.get(key), "Not tested"))}{(" · " + esc(reasons[key])) if key in reasons else ""}</td></tr>'
         for key, label in CHECKS
     )
     photos = json.loads(i["photos_json"])
@@ -310,6 +345,7 @@ def inspection_detail(inspection_id: int):
 def inspection_report(inspection_id: int):
     i = load_inspection(inspection_id)
     checks = json.loads(i["checks_json"])
+    reasons = json.loads(i["not_tested_reasons_json"] or "{}")
     photos = json.loads(i["photos_json"])
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter, rightMargin=0.55*inch, leftMargin=0.55*inch, topMargin=0.55*inch, bottomMargin=0.55*inch)
@@ -323,7 +359,7 @@ def inspection_report(inspection_id: int):
     t = Table(data, colWidths=[2.2*inch, 4.8*inch])
     t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#10283f")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),0.4,colors.HexColor("#cbd5dc")),("VALIGN",(0,0),(-1,-1),"TOP"),("PADDING",(0,0),(-1,-1),6)]))
     story += [t, Spacer(1, 12), Paragraph("Test conditions and method", styles["Heading3"]), Paragraph(esc(i["test_conditions"]) or "Not recorded", styles["BodyText"]), Spacer(1, 10), Paragraph("Visual and functional checks", styles["Heading3"])]
-    check_data = [["Check", "Recorded status"]] + [[label, STATUSES.get(checks.get(key), "Not tested")] for key,label in CHECKS]
+    check_data = [["Check", "Recorded status / reason"]] + [[label, STATUSES.get(checks.get(key), "Not tested") + (": " + reasons[key] if key in reasons else "")] for key,label in CHECKS]
     ct = Table(check_data, colWidths=[4.7*inch, 2.3*inch])
     ct.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#e8eef2")),("GRID",(0,0),(-1,-1),0.4,colors.HexColor("#cbd5dc")),("PADDING",(0,0),(-1,-1),6),("VALIGN",(0,0),(-1,-1),"TOP")]))
     story += [ct, Spacer(1, 12)]
