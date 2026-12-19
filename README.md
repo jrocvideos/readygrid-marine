@@ -2,7 +2,7 @@
 
 A mobile-first marine electrical inspection record system. The first workflow documents battery-bank and charging-system inspections, including measured values, test conditions, visual checks, deficiencies, photographs, technician sign-off, and a customer-facing PDF report.
 
-**Current status:** early MVP (0.1.0). This is a working prototype, not a certified inspection standard or production-hardened SaaS.
+**Current status:** early MVP (0.2.0). This is a working prototype, not a certified inspection standard or production-hardened SaaS.
 
 ## Features
 
@@ -17,6 +17,8 @@ A mobile-first marine electrical inspection record system. The first workflow do
 - Attach JPG, PNG, or WebP evidence photos (8 MB maximum per photo).
 - Generate a PDF inspection report with measurements, check statuses, photos, and limitations.
 - Store data locally in SQLite. Uploaded photos are stored in the data directory.
+- Dashboard artwork and real record counts, with no readiness score, simulated synchronization, or unsupported fleet-health claims.
+- Validate all uploads before writing evidence files and clean up files if persistence fails.
 
 ## Run locally
 
@@ -45,6 +47,18 @@ READYGRID_DATA_DIR=/path/to/readygrid-data uvicorn app.main:app
 ```
 
 Back up the entire data directory. Do not commit real customer, vessel, HIN, or photographic data to Git.
+
+## Demonstration deployment
+
+Vercel detects `app.main:app` through `pyproject.toml`. When the `VERCEL` environment variable is present, the application automatically:
+
+- Uses `/tmp/readygrid-marine-demo` for SQLite and uploads.
+- Seeds unmistakably synthetic demonstration vessels and inspections.
+- Displays a warning that data may be reset and customer information must not be entered.
+
+**Serverless storage is temporary and is not shared reliably across instances.** This deployment is suitable only for a visual and workflow demonstration. It is not durable storage, authentication, offline synchronization, or a customer-data pilot.
+
+For an authenticated Vercel account, deploy with `vercel deploy` for a preview and `vercel deploy --prod` only after reviewing the preview. A temporary unclaimed demonstration can be created with `vercel deploy --temporary` using the current Vercel CLI.
 
 ## Run tests
 
