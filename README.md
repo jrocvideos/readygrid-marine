@@ -10,7 +10,10 @@ A mobile-first marine electrical inspection record system. The first workflow do
 - Record battery chemistry, nominal system voltage, resting voltage, charging voltage/current, ambient temperature, and charger/alternator information.
 - Record test conditions and method so readings have context.
 - Mark each inspection item as Pass, Deficiency, Not tested, or Not applicable.
-- Record deficiencies, corrective work, verification notes, and technician sign-off.
+- Record deficiency notes, corrective-action notes, and technician sign-off. Individual deficiency assignment, status history, and verification events are not implemented yet.
+- Require an explanation for each check marked Not tested.
+- Validate entered voltage and current values as finite numbers without applying pass/fail thresholds.
+- Reject photo files whose extension and basic file signature do not match, with explicit upload errors.
 - Attach JPG, PNG, or WebP evidence photos (8 MB maximum per photo).
 - Generate a PDF inspection report with measurements, check statuses, photos, and limitations.
 - Store data locally in SQLite. Uploaded photos are stored in the data directory.
